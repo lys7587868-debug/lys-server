@@ -12,26 +12,36 @@ const H={'Content-Type':'application/json','Accept':'application/json'};
 const API='https://jsonblob.com/api/jsonBlob';
 const CATS={g:s=>s.g|0,c:s=>s.c|0,l:s=>s.l|0,r:s=>(s.r||[]).length};
 
+// Gộp 2 bản ghi của cùng 1 người: vàng/casino/level chỉ tăng, bộ sưu tập giữ bản nhiều món hơn
+function mergeRec(a,b){
+  if(!a)return b;if(!b)return a;
+  const ra=a.r||[],rb=b.r||[];
+  return Object.assign({},a,b,{g:Math.max(a.g|0,b.g|0),c:Math.max(a.c|0,b.c|0),l:Math.max(a.l|0,b.l|0,1),r:rb.length>ra.length?rb:ra,t:Math.max(a.t||0,b.t||0)});
+}
 function apply(d){
   if(!d||typeof d!=='object')return;
-  if(d.P){DB=Object.assign({},d.P,DB);if(d.T)for(const c in TOP)if(Array.isArray(d.T[c]))TOP[c]=d.T[c].slice(0,4)}
-  else DB=Object.assign({},d,DB);
+  if(d.B&&!BLOB)BLOB=String(d.B);
+  const src=d.P?d.P:d;
+  for(const k in src)if(src[k]&&typeof src[k]==='object')DB[k]=mergeRec(DB[k],src[k]);
 }
-try{apply(JSON.parse(fs.readFileSync(FILE,'utf8')))}catch(e){}
+let loaded=!BLOB;                           // đã tải xong dữ liệu cũ chưa (không có BLOB thì coi như xong)
+try{apply(JSON.parse(fs.readFileSync(FILE,'utf8')));if(BLOB)loaded=false}catch(e){}
+function rebuildTop(){for(const k in DB)if(DB[k]&&!DB[k].ad)updateTop(Object.assign({k,at:DB[k].t||Date.now()},DB[k]))}
 async function loadRemote(){
-  if(!BLOB||typeof fetch!=='function')return;
-  try{const r=await fetch(API+'/'+BLOB,{headers:H});if(r.ok){apply(await r.json());console.log('Đã tải',Object.keys(DB).length,'người chơi')}}
+  if(!BLOB||typeof fetch!=='function'){loaded=true;rebuildTop();return}
+  try{const r=await fetch(API+'/'+BLOB,{headers:H});if(r.ok){apply(await r.json());loaded=true;rebuildTop();dirty=true;console.log('Đã tải',Object.keys(DB).length,'người chơi')}else console.log('Tải dữ liệu lỗi',r.status)}
   catch(e){console.log('Không tải được dữ liệu:',e.message)}
 }
 async function saveRemote(){
-  const body=JSON.stringify({P:DB,T:TOP});
+  const body=JSON.stringify({P:DB,T:TOP,B:BLOB});
   try{fs.writeFileSync(FILE,body)}catch(e){}
   if(typeof fetch!=='function')return;
+  if(BLOB&&!loaded){dirty=true;return}      // chưa tải được dữ liệu cũ -> KHÔNG ghi đè lên bản lưu trên mạng
   try{
     if(!BLOB){
       const r=await fetch(API,{method:'POST',headers:H,body});
       BLOB=(r.headers.get('location')||'').split('/').pop();
-      if(BLOB)console.log('>>> BLOB_ID =',BLOB,'  (hãy đặt biến môi trường BLOB_ID này trên Render để lưu lâu dài)');
+      if(BLOB){loaded=true;try{fs.writeFileSync(FILE,JSON.stringify({P:DB,T:TOP,B:BLOB}))}catch(e){}console.log('>>> BLOB_ID =',BLOB,'  <<< BẮT BUỘC đặt biến môi trường BLOB_ID này trên Render, nếu không bảng xếp hạng sẽ reset mỗi lần server khởi động lại')}
     }else await fetch(API+'/'+BLOB,{method:'PUT',headers:H,body});
   }catch(e){console.log('Không lưu được dữ liệu:',e.message)}
 }
@@ -47,7 +57,7 @@ function updateTop(rec){
   let changed=false;
   for(const c in CATS){
     const old=TOP[c].find(x=>x.k===rec.k),rest=TOP[c].filter(x=>x.k!==rec.k);
-    const cand=Object.assign({},rec,{at:old?old.at:Date.now()});
+    const cand=Object.assign({},rec,{at:old?old.at:(rec.at||Date.now())});
     const nl=(CATS[c](rec)>0?rest.concat([cand]):rest).sort((a,b)=>CATS[c](b)-CATS[c](a)||a.at-b.at).slice(0,4);
     if(JSON.stringify(nl)!==JSON.stringify(TOP[c])){TOP[c]=nl;changed=true}
   }
@@ -63,8 +73,9 @@ wss.on('connection',ws=>{
       const k=String(o.k||'').toLowerCase().slice(0,24);if(!k)return;
       ws.k=k;const old=DB[k]||{};
       const gk=String(o.gk||'').toLowerCase().slice(0,24);if(gk&&gk!==k&&DB[gk]){delete DB[gk];for(const c in TOP)TOP[c]=TOP[c].filter(x=>x.k!==gk);dirty=true}   // khách vừa đăng ký: gộp vào tài khoản
-      const rec={k,n:String(o.nm||k).slice(0,20),g:num(o.g,0,1e9),c:num(o.c,0,1e7),l:num(o.l,1,9999),
+      const nw={k,n:String(o.nm||k).slice(0,20),g:num(o.g,0,1e9),c:num(o.c,0,1e7),l:num(o.l,1,9999),
         r:(Array.isArray(o.r)?o.r:[]).slice(0,10).map(x=>String(x).slice(0,30))};
+      const rec=mergeRec(old.g!==undefined?Object.assign({k},old):null,nw);rec.k=k;rec.n=nw.n;   // kỉ lục không bao giờ bị giảm
       DB[k]=Object.assign({},rec,{m:String(o.m||old.m||'').slice(0,20),ad:o.ad?1:0,t:Date.now()});delete DB[k].k;
       dirty=true;if(!o.ad)updateTop(rec);return;
     }
@@ -80,6 +91,11 @@ setInterval(()=>{                                      // xoá người chơi qu
   const lim=Date.now()-30*864e5;
   for(const k in DB)if((DB[k].t||0)<lim)delete DB[k];
   for(const c in TOP)TOP[c]=TOP[c].filter(x=>DB[x.k]);
+  if(!loaded)loadRemote();
   if(dirty){dirty=false;saveRemote()}
-},60000);
+},20000);
+async function bye(){try{dirty=false;await saveRemote()}catch(e){}process.exit(0)}
+process.on('SIGTERM',bye);process.on('SIGINT',bye);
+if(!BLOB)console.log('CẢNH BÁO: chưa có BLOB_ID -> dữ liệu chỉ lưu tạm, sẽ mất khi server khởi động lại. Lần lưu đầu sẽ in ra BLOB_ID, hãy đặt nó vào biến môi trường.');
+rebuildTop();
 loadRemote().then(()=>console.log('Server online cổng',PORT));
