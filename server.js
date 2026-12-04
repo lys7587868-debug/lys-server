@@ -24,10 +24,13 @@ function apply(d){
   const src=d.P?d.P:d;
   for(const k in src)if(src[k]&&typeof src[k]==='object')DB[k]=mergeRec(DB[k],src[k]);
 }
-let loaded=!BLOB;                           // đã tải xong dữ liệu cũ chưa (không có BLOB thì coi như xong)
-try{apply(JSON.parse(fs.readFileSync(FILE,'utf8')));if(BLOB)loaded=false}catch(e){}
+const UP_URL=(process.env.UPSTASH_REDIS_REST_URL||'').replace(/\/$/,''),UP_TOK=process.env.UPSTASH_REDIS_REST_TOKEN||'',UP=!!(UP_URL&&UP_TOK),UP_KEY='lys_db';
+async function upCmd(cmd){const r=await fetch(UP_URL,{method:'POST',headers:{Authorization:'Bearer '+UP_TOK,'Content-Type':'application/json'},body:JSON.stringify(cmd)});const j=await r.json();if(!r.ok||j.error)throw new Error('Upstash '+r.status+' '+(j.error||''));return j.result}
+let loaded=!BLOB&&!UP;                           // đã tải xong dữ liệu cũ chưa (không có BLOB thì coi như xong)
+try{apply(JSON.parse(fs.readFileSync(FILE,'utf8')));if(BLOB||UP)loaded=false}catch(e){}
 function rebuildTop(){for(const k in DB)if(DB[k]&&!DB[k].ad)updateTop(Object.assign({k,at:DB[k].t||Date.now()},DB[k]))}
 async function loadRemote(){
+  if(UP){try{const v=await upCmd(['GET',UP_KEY]);if(v)apply(JSON.parse(v));loaded=true;rebuildTop();dirty=true;console.log('[upstash] Đã tải',Object.keys(DB).length,'người chơi')}catch(e){console.log('[upstash] Không tải được:',e.message)}return}
   if(!BLOB||typeof fetch!=='function'){loaded=true;rebuildTop();return}
   try{const r=await fetch(API+'/'+BLOB,{headers:H});if(r.ok){apply(await r.json());loaded=true;rebuildTop();dirty=true;console.log('Đã tải',Object.keys(DB).length,'người chơi')}else console.log('Tải dữ liệu lỗi',r.status)}
   catch(e){console.log('Không tải được dữ liệu:',e.message)}
@@ -36,6 +39,7 @@ async function saveRemote(){
   const body=JSON.stringify({P:DB,T:TOP,B:BLOB});
   try{fs.writeFileSync(FILE,body)}catch(e){}
   if(typeof fetch!=='function')return;
+  if(UP){if(!loaded){dirty=true;return}try{await upCmd(['SET',UP_KEY,body]);console.log('[upstash] Đã lưu',Object.keys(DB).length,'người chơi')}catch(e){console.log('[upstash] Lưu lỗi:',e.message);dirty=true}return}
   if(BLOB&&!loaded){dirty=true;return}      // chưa tải được dữ liệu cũ -> KHÔNG ghi đè lên bản lưu trên mạng
   try{
     if(!BLOB){
@@ -101,6 +105,6 @@ setInterval(()=>{                                      // xoá người chơi qu
 },20000);
 async function bye(){try{dirty=false;await saveRemote()}catch(e){}process.exit(0)}
 process.on('SIGTERM',bye);process.on('SIGINT',bye);
-if(!BLOB)console.log('CẢNH BÁO: chưa có BLOB_ID -> dữ liệu chỉ lưu tạm, sẽ mất khi server khởi động lại. Lần lưu đầu sẽ in ra BLOB_ID, hãy đặt nó vào biến môi trường.');
+if(!BLOB&&!UP)console.log('CẢNH BÁO: chưa có UPSTASH_REDIS_REST_URL/TOKEN (jsonblob đang bị chặn 403) -> dữ liệu mất khi khởi động lại. [cũ: chưa có BLOB_ID -> dữ liệu chỉ lưu tạm, sẽ mất khi server khởi động lại. Lần lưu đầu sẽ in ra BLOB_ID, hãy đặt nó vào biến môi trường.');
 rebuildTop();
-loadRemote().then(()=>{console.log('Server online cổng',PORT);if(!BLOB){dirty=false;saveRemote()}});
+loadRemote().then(()=>{console.log('Server online cổng',PORT,UP?'| lưu trên Upstash':'| KHÔNG có Upstash');if(UP)saveRemote()});
