@@ -62,6 +62,7 @@ wss.on('connection',ws=>{
     if(o.t==='stat'){                                  // người chơi báo chỉ số của mình
       const k=String(o.k||'').toLowerCase().slice(0,24);if(!k)return;
       ws.k=k;const old=DB[k]||{};
+      const gk=String(o.gk||'').toLowerCase().slice(0,24);if(gk&&gk!==k&&DB[gk]){delete DB[gk];for(const c in TOP)TOP[c]=TOP[c].filter(x=>x.k!==gk);dirty=true}   // khách vừa đăng ký: gộp vào tài khoản
       const rec={k,n:String(o.nm||k).slice(0,20),g:num(o.g,0,1e9),c:num(o.c,0,1e7),l:num(o.l,1,9999),
         r:(Array.isArray(o.r)?o.r:[]).slice(0,10).map(x=>String(x).slice(0,30))};
       DB[k]=Object.assign({},rec,{m:String(o.m||old.m||'').slice(0,20),ad:o.ad?1:0,t:Date.now()});delete DB[k].k;
