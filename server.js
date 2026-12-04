@@ -40,10 +40,15 @@ async function saveRemote(){
   try{
     if(!BLOB){
       const r=await fetch(API,{method:'POST',headers:H,body});
-      BLOB=(r.headers.get('location')||'').split('/').pop();
+      const loc=r.headers.get('location')||r.headers.get('Location')||'';
+      let txt='';try{txt=await r.text()}catch(e){}
+      console.log('[jsonblob] tạo mới: HTTP',r.status,'| location =',loc||'(trống)');
+      BLOB=loc.split('/').pop().trim();
+      if(!BLOB){const m=txt.match(/jsonBlob\/([0-9a-f-]{8,})/i)||txt.match(/"id"\s*:\s*"([^"]+)"/);if(m)BLOB=m[1]}
+      if(!BLOB)console.log('[jsonblob] KHÔNG lấy được id. Phản hồi:',txt.slice(0,200));
       if(BLOB){loaded=true;try{fs.writeFileSync(FILE,JSON.stringify({P:DB,T:TOP,B:BLOB}))}catch(e){}console.log('>>> BLOB_ID =',BLOB,'  <<< BẮT BUỘC đặt biến môi trường BLOB_ID này trên Render, nếu không bảng xếp hạng sẽ reset mỗi lần server khởi động lại')}
     }else await fetch(API+'/'+BLOB,{method:'PUT',headers:H,body});
-  }catch(e){console.log('Không lưu được dữ liệu:',e.message)}
+  }catch(e){console.log('Không lưu được dữ liệu:',e.message,e.cause?(e.cause.code||e.cause.message):'')}
 }
 
 const wss=new WebSocketServer({port:PORT,maxPayload:4096});
@@ -98,4 +103,4 @@ async function bye(){try{dirty=false;await saveRemote()}catch(e){}process.exit(0
 process.on('SIGTERM',bye);process.on('SIGINT',bye);
 if(!BLOB)console.log('CẢNH BÁO: chưa có BLOB_ID -> dữ liệu chỉ lưu tạm, sẽ mất khi server khởi động lại. Lần lưu đầu sẽ in ra BLOB_ID, hãy đặt nó vào biến môi trường.');
 rebuildTop();
-loadRemote().then(()=>console.log('Server online cổng',PORT));
+loadRemote().then(()=>{console.log('Server online cổng',PORT);if(!BLOB){dirty=false;saveRemote()}});
